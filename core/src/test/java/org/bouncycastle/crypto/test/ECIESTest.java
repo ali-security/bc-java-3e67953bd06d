@@ -414,10 +414,141 @@ public class ECIESTest
         }
     }
 
+    // Regression for CVE-2016-1000345: the MAC must be checked before the final (padding) block of
+    // the message is processed. Running cipher.doFinal() ahead of the MAC check reported padding
+    // failures ("pad block corrupted") separately from MAC failures, giving a padding oracle on the
+    // ciphertext. Every corrupted byte must now be rejected by the MAC check alone.
+    private void doCorruptedDataTest(byte[] iv)
+        throws Exception
+    {
+        BigInteger n = new BigInteger("6277101735386680763835789423176059013767194773182842284081");
+
+        ECCurve.Fp curve = new ECCurve.Fp(
+            new BigInteger("6277101735386680763835789423207666416083908700390324961279"), // q
+            new BigInteger("fffffffffffffffffffffffffffffffefffffffffffffffc", 16), // a
+            new BigInteger("64210519e59c80e70fa7e9ab72243049feb8deecc146b9b1", 16), // b
+            n, ECConstants.ONE);
+
+        ECDomainParameters params = new ECDomainParameters(curve,
+                curve.decodePoint(Hex.decode("03188da80eb03090f67cbf20eb43a18800f4ff0afd82ff1012")), n);
+
+        ECPrivateKeyParameters priKey = new ECPrivateKeyParameters(
+            new BigInteger("651056770906015076056810763456358567190100156695615665659"), params);
+        ECPublicKeyParameters pubKey = new ECPublicKeyParameters(
+            curve.decodePoint(Hex.decode("0262b12d60690cdcf330babab6e69763b471f994dd702d16a5")), params);
+
+        AsymmetricCipherKeyPair p1 = new AsymmetricCipherKeyPair(pubKey, priKey);
+        AsymmetricCipherKeyPair p2 = new AsymmetricCipherKeyPair(pubKey, priKey);
+
+        byte[] d = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+        byte[] e = new byte[] { 8, 7, 6, 5, 4, 3, 2, 1 };
+        byte[] message = Hex.decode("1234567890abcdef1234567890abcdef1234567890");
+
+        //
+        // twofish with CBC and padding
+        //
+        IESEngine i1 = new IESEngine(
+                       new ECDHBasicAgreement(),
+                       new KDF2BytesGenerator(new SHA1Digest()),
+                       new HMac(new SHA1Digest()),
+                       new PaddedBufferedBlockCipher(new CBCBlockCipher(new TwofishEngine())));
+        IESEngine i2 = new IESEngine(
+                       new ECDHBasicAgreement(),
+                       new KDF2BytesGenerator(new SHA1Digest()),
+                       new HMac(new SHA1Digest()),
+                       new PaddedBufferedBlockCipher(new CBCBlockCipher(new TwofishEngine())));
+        CipherParameters p = new IESWithCipherParameters(d, e, 64, 128);
+
+        if (iv != null)
+        {
+            p = new ParametersWithIV(p, iv);
+        }
+
+        i1.init(true, p1.getPrivate(), p2.getPublic(), p);
+        i2.init(false, p2.getPrivate(), p1.getPublic(), p);
+
+        checkCorruptedData("twofish", i1, i2, message);
+
+        //
+        // stream mode
+        //
+        i1 = new IESEngine(
+                       new ECDHBasicAgreement(),
+                       new KDF2BytesGenerator(new SHA1Digest()),
+                       new HMac(new SHA1Digest()));
+        i2 = new IESEngine(
+                       new ECDHBasicAgreement(),
+                       new KDF2BytesGenerator(new SHA1Digest()),
+                       new HMac(new SHA1Digest()));
+        p = new IESParameters(d, e, 64);
+
+        i1.init(true, p1.getPrivate(), p2.getPublic(), p);
+        i2.init(false, p2.getPrivate(), p1.getPublic(), p);
+
+        checkCorruptedData("stream", i1, i2, message);
+    }
+
+    private void checkCorruptedData(String label, IESEngine i1, IESEngine i2, byte[] message)
+        throws Exception
+    {
+        byte[] out1 = i1.processBlock(message, 0, message.length);
+
+        // reference failure: corrupt only the MAC tag (last byte), leaving the ciphertext intact
+        byte[] tmp = Arrays.clone(out1);
+        tmp[tmp.length - 1] = (byte)~tmp[tmp.length - 1];
+
+        String macFailure = null;
+        try
+        {
+            i2.processBlock(tmp, 0, tmp.length);
+
+            fail(label + ": decrypted data with corrupted MAC");
+        }
+        catch (InvalidCipherTextException ex)
+        {
+            macFailure = ex.getMessage();
+        }
+
+        for (int i = 0; i != out1.length; i++)
+        {
+            System.arraycopy(out1, 0, tmp, 0, tmp.length);
+            tmp[i] = (byte)~tmp[i];
+
+            try
+            {
+                i2.processBlock(tmp, 0, tmp.length);
+
+                fail(label + ": decrypted corrupted data at byte " + i);
+            }
+            catch (InvalidCipherTextException ex)
+            {
+                // any failure distinguishable from a plain MAC failure (e.g. "pad block corrupted") is an oracle
+                if (!macFailure.equals(ex.getMessage()))
+                {
+                    fail(label + ": corrupted byte " + i + " not rejected by MAC check: \"" + ex.getMessage()
+                        + "\" (MAC failure is \"" + macFailure + "\")");
+                }
+            }
+        }
+
+        if (!"invalid MAC".equals(macFailure))
+        {
+            fail(label + ": wrong MAC failure message: " + macFailure);
+        }
+
+        // the original ciphertext must still decrypt after the failed attempts
+        if (!areEqual(i2.processBlock(out1, 0, out1.length), message))
+        {
+            fail(label + ": decryption failed after corrupted data test");
+        }
+    }
+
     public void performTest()
         throws Exception
     {
         doForgeryTest();
+        doCorruptedDataTest(null);
+        doCorruptedDataTest(TWOFISH_IV);
         doStaticTest(null);
         doStaticTest(TWOFISH_IV);
 
