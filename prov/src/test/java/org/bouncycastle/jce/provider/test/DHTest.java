@@ -7,6 +7,7 @@ import java.io.ObjectOutputStream;
 import java.math.BigInteger;
 import java.security.AlgorithmParameterGenerator;
 import java.security.AlgorithmParameters;
+import java.security.InvalidKeyException;
 import java.security.Key;
 import java.security.KeyFactory;
 import java.security.KeyPair;
@@ -814,6 +815,75 @@ public class DHTest
         }
     }
 
+    private void testInvalidPublicKey()
+        throws Exception
+    {
+        KeyFactory kFact = KeyFactory.getInstance("DH", "BC");
+
+        Key privKey = kFact.generatePrivate(new DHPrivateKeySpec(
+            new BigInteger("30a6ea4e2240a42867ad98bd3adbfd5b81aba48bd930f20a595983d807566f7c", 16), p512, g512));
+
+        // peer values outside [2, p-2] - 1 and p-1 give trivial shared secrets.
+        BigInteger one = BigInteger.valueOf(1);
+        BigInteger[] badY = new BigInteger[]{ BigInteger.valueOf(0), one, p512.subtract(one), p512 };
+
+        for (int i = 0; i != badY.length; i++)
+        {
+            KeyAgreement keyAgreement = KeyAgreement.getInstance("DH", "BC");
+
+            keyAgreement.init(privKey);
+
+            try
+            {
+                keyAgreement.doPhase(kFact.generatePublic(new DHPublicKeySpec(badY[i], p512, g512)), true);
+                fail("invalid DH public key accepted: " + badY[i]);
+            }
+            catch (InvalidKeyException e)
+            {
+                isTrue("wrong message for invalid DH public key", "Invalid DH PublicKey".equals(e.getMessage()));
+            }
+        }
+
+        // toy group: p = 103, 46 has order 3, so with x = 6 the shared secret collapses to 1.
+        BigInteger p = BigInteger.valueOf(103);
+        BigInteger g = BigInteger.valueOf(2);
+
+        KeyAgreement keyAgreement = KeyAgreement.getInstance("DH", "BC");
+
+        keyAgreement.init(kFact.generatePrivate(new DHPrivateKeySpec(BigInteger.valueOf(6), p, g)));
+
+        try
+        {
+            keyAgreement.doPhase(kFact.generatePublic(new DHPublicKeySpec(BigInteger.valueOf(46), p, g)), true);
+            fail("shared key of 1 accepted");
+        }
+        catch (InvalidKeyException e)
+        {
+            isTrue("wrong message for shared key of 1", "Shared key can't be 1".equals(e.getMessage()));
+        }
+
+        // valid peer keys must still agree.
+        BigInteger y = g512.modPow(new BigInteger("775b1e7e162190700e2212dd8e4aaacf8a2af92c9c108b81d5bf9a14548f494e", 16), p512);
+
+        keyAgreement = KeyAgreement.getInstance("DH", "BC");
+
+        keyAgreement.init(privKey);
+        keyAgreement.doPhase(kFact.generatePublic(new DHPublicKeySpec(y, p512, g512)), true);
+
+        if (keyAgreement.generateSecret().length != (p512.bitLength() + 7) / 8)
+        {
+            fail("valid DH public key agreement failed");
+        }
+    }
+
+    private void isTrue(String msg, boolean value)
+    {
+        if (!value)
+        {
+            fail(msg);
+        }
+    }
+
     private void testEnc()
         throws Exception
     {
@@ -977,6 +1047,7 @@ public class DHTest
         testDESAndDESede(g768, p768);
         testInitialise();
         testSmallSecret();
+        testInvalidPublicKey();
         testConfig();
     }
 
