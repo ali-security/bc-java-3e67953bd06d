@@ -1,17 +1,22 @@
 package org.bouncycastle.jcajce.provider.asymmetric.ies;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.security.spec.AlgorithmParameterSpec;
 import java.security.spec.InvalidParameterSpecException;
+import java.util.Enumeration;
 
+import org.bouncycastle.asn1.ASN1Boolean;
 import org.bouncycastle.asn1.ASN1EncodableVector;
 import org.bouncycastle.asn1.ASN1Encoding;
 import org.bouncycastle.asn1.ASN1Integer;
 import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.ASN1Primitive;
 import org.bouncycastle.asn1.ASN1Sequence;
+import org.bouncycastle.asn1.ASN1TaggedObject;
 import org.bouncycastle.asn1.DEROctetString;
 import org.bouncycastle.asn1.DERSequence;
+import org.bouncycastle.asn1.DERTaggedObject;
 import org.bouncycastle.jce.spec.IESParameterSpec;
 
 public class AlgorithmParametersSpi
@@ -46,9 +51,24 @@ public class AlgorithmParametersSpi
         {
             ASN1EncodableVector v = new ASN1EncodableVector();
 
-            v.add(new DEROctetString(currentSpec.getDerivationV()));
-            v.add(new DEROctetString(currentSpec.getEncodingV()));
+            if (currentSpec.getDerivationV() != null)
+            {
+                v.add(new DERTaggedObject(false, 0, new DEROctetString(currentSpec.getDerivationV())));
+            }
+            if (currentSpec.getEncodingV() != null)
+            {
+                v.add(new DERTaggedObject(false, 1, new DEROctetString(currentSpec.getEncodingV())));
+            }
             v.add(new ASN1Integer(currentSpec.getMacKeySize()));
+            if (currentSpec.getNonce() != null)
+            {
+                ASN1EncodableVector cV = new ASN1EncodableVector();
+
+                cV.add(new ASN1Integer(currentSpec.getCipherKeySize()));
+                cV.add(new DEROctetString(currentSpec.getNonce()));
+
+                v.add(new DERSequence(cV));
+            }
 
             return new DERSequence(v).getEncoded(ASN1Encoding.DER);
         }
@@ -101,10 +121,66 @@ public class AlgorithmParametersSpi
         {
             ASN1Sequence s = (ASN1Sequence)ASN1Primitive.fromByteArray(params);
 
-            this.currentSpec = new IESParameterSpec(
-                ((ASN1OctetString)s.getObjectAt(0)).getOctets(),
-                ((ASN1OctetString)s.getObjectAt(0)).getOctets(),
-                ((ASN1Integer)s.getObjectAt(0)).getValue().intValue());
+            if (s.size() > 5)
+            {
+                throw new IOException("sequence too big");
+            }
+
+            byte[] derivationV = null;
+            byte[] encodingV = null;
+            BigInteger macKeySize = null;
+            BigInteger keySize = null;
+            byte[] nonce = null;
+
+            for (Enumeration en = s.getObjects(); en.hasMoreElements();)
+            {
+                Object o = en.nextElement();
+                if (o instanceof ASN1TaggedObject)
+                {
+                    ASN1TaggedObject t = ASN1TaggedObject.getInstance(o);
+
+                    if (t.getTagNo() == 0)
+                    {
+                        derivationV = ASN1OctetString.getInstance(t, false).getOctets();
+                    }
+                    else if (t.getTagNo() == 1)
+                    {
+                        encodingV = ASN1OctetString.getInstance(t, false).getOctets();
+                    }
+                }
+                else if (o instanceof ASN1Integer)
+                {
+                    macKeySize = ASN1Integer.getInstance(o).getValue();
+                }
+                else if (o instanceof ASN1Sequence)
+                {
+                    ASN1Sequence seq = ASN1Sequence.getInstance(o);
+
+                    keySize = ASN1Integer.getInstance(seq.getObjectAt(0)).getValue();
+                    nonce = ASN1OctetString.getInstance(seq.getObjectAt(1)).getOctets();
+                }
+                else if (o instanceof ASN1Boolean)
+                {
+                    // point compression flag written by later encoders - point
+                    // compression is not configurable here, so it is ignored.
+                }
+            }
+
+            if (macKeySize == null)
+            {
+                throw new IOException("Not a valid IES Parameter encoding.");
+            }
+
+            if (keySize != null)
+            {
+                this.currentSpec = new IESParameterSpec(
+                    derivationV, encodingV, macKeySize.intValue(), keySize.intValue(), nonce);
+            }
+            else
+            {
+                this.currentSpec = new IESParameterSpec(
+                    derivationV, encodingV, macKeySize.intValue(), -1, null);
+            }
         }
         catch (ClassCastException e)
         {

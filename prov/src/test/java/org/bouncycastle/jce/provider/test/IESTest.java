@@ -17,6 +17,7 @@ import org.bouncycastle.jce.spec.ECParameterSpec;
 import org.bouncycastle.jce.spec.IEKeySpec;
 import org.bouncycastle.jce.spec.IESParameterSpec;
 import org.bouncycastle.math.ec.ECCurve;
+import org.bouncycastle.util.Arrays;
 import org.bouncycastle.util.encoders.Hex;
 import org.bouncycastle.util.test.SimpleTest;
 
@@ -92,6 +93,101 @@ public class IESTest
         doTest(g, c1, c2);
         
         doDefTest(g, c1, c2);
+
+        doAlgorithmParameterTest();
+    }
+
+    private void doAlgorithmParameterTest()
+        throws Exception
+    {
+        trySpec(new IESParameterSpec(null, null, 128, 128, Hex.decode("deafbeef")));
+        trySpec(new IESParameterSpec(Hex.decode("ffff"), Hex.decode("aaaa"), 256, 128, Hex.decode("deafbeef")));
+        trySpec(new IESParameterSpec(Hex.decode("ffffcc"), Hex.decode("aaaabb"), 256));
+
+        //
+        // encoding carrying a trailing point compression flag (as written by later versions).
+        //
+        AlgorithmParameters alg = AlgorithmParameters.getInstance("IES", "BC");
+
+        alg.init(Hex.decode("301b8002ffff8102aaaa02020100300a020200800404deafbeef0101ff"));
+
+        IESParameterSpec iesSpec = (IESParameterSpec)alg.getParameterSpec(IESParameterSpec.class);
+
+        isTrue(Arrays.areEqual(Hex.decode("deafbeef"), iesSpec.getNonce()));
+        isTrue(Arrays.areEqual(Hex.decode("ffff"), iesSpec.getDerivationV()));
+        isTrue(Arrays.areEqual(Hex.decode("aaaa"), iesSpec.getEncodingV()));
+        isTrue(iesSpec.getMacKeySize() == 256);
+        isTrue(iesSpec.getCipherKeySize() == 128);
+
+        //
+        // the CBC nonce must survive an encode/decode of the cipher's parameters.
+        //
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC", "BC");
+
+        g.initialize(256, new SecureRandom());
+
+        tryCipherParameterEncoding(g, "ECIESwithAES-CBC");
+        tryCipherParameterEncoding(g, "ECIESwithDESEDE-CBC");
+
+        g = KeyPairGenerator.getInstance("DH", "BC");
+
+        g.initialize(new DHParameterSpec(p512, g512));
+
+        tryCipherParameterEncoding(g, "DHIESwithAES-CBC");
+        tryCipherParameterEncoding(g, "DHIESwithDESEDE-CBC");
+    }
+
+    private void trySpec(IESParameterSpec spec)
+        throws Exception
+    {
+        AlgorithmParameters alg1 = AlgorithmParameters.getInstance("IES", "BC");
+        AlgorithmParameters alg2 = AlgorithmParameters.getInstance("IES", "BC");
+
+        alg1.init(spec);
+
+        alg2.init(alg1.getEncoded());
+
+        IESParameterSpec iesSpec = (IESParameterSpec)alg2.getParameterSpec(IESParameterSpec.class);
+
+        isTrue(Arrays.areEqual(iesSpec.getNonce(), spec.getNonce()));
+        isTrue(Arrays.areEqual(iesSpec.getDerivationV(), spec.getDerivationV()));
+        isTrue(Arrays.areEqual(iesSpec.getEncodingV(), spec.getEncodingV()));
+        isTrue(iesSpec.getMacKeySize() == spec.getMacKeySize());
+        isTrue(iesSpec.getCipherKeySize() == spec.getCipherKeySize());
+    }
+
+    private void tryCipherParameterEncoding(KeyPairGenerator g, String cipher)
+        throws Exception
+    {
+        KeyPair kp = g.generateKeyPair();
+
+        Cipher c1 = Cipher.getInstance(cipher, "BC");
+        Cipher c2 = Cipher.getInstance(cipher, "BC");
+
+        c1.init(Cipher.ENCRYPT_MODE, kp.getPublic(), new SecureRandom());
+
+        byte[] message = Hex.decode("0102030405060708090a0b0c0d0e0f10111213141516");
+        byte[] out1 = c1.doFinal(message, 0, message.length);
+
+        AlgorithmParameters params = AlgorithmParameters.getInstance("IES", "BC");
+
+        params.init(c1.getParameters().getEncoded());
+
+        c2.init(Cipher.DECRYPT_MODE, kp.getPrivate(), params);
+
+        isTrue(c1.getIV() != null && Arrays.areEqual(c1.getIV(), c2.getIV()));
+
+        byte[] out2 = c2.doFinal(out1, 0, out1.length);
+
+        isTrue(Arrays.areEqual(message, out2));
+    }
+
+    private void isTrue(boolean condition)
+    {
+        if (!condition)
+        {
+            fail("IES parameter test failed");
+        }
     }
 
     public void doTest(
