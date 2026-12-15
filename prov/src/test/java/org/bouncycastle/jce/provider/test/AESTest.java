@@ -4,8 +4,15 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.security.Key;
+import java.security.Provider;
 import java.security.Security;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
 
 import javax.crypto.Cipher;
 import javax.crypto.CipherInputStream;
@@ -15,6 +22,8 @@ import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
+import org.bouncycastle.crypto.engines.AESEngine;
+import org.bouncycastle.crypto.engines.AESFastEngine;
 import org.bouncycastle.crypto.prng.FixedSecureRandom;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.util.encoders.Hex;
@@ -336,6 +345,99 @@ public class AESTest
         }
     }
 
+    private static void collectAESEngines(Object o, Map seen, List engines)
+        throws Exception
+    {
+        if (o == null || seen.containsKey(o))
+        {
+            return;
+        }
+        seen.put(o, o);
+
+        if (o instanceof AESEngine || o instanceof AESFastEngine)
+        {
+            engines.add(o);
+            return;
+        }
+
+        for (Class c = o.getClass(); c != null && c.getName().startsWith("org.bouncycastle."); c = c.getSuperclass())
+        {
+            Field[] fields = c.getDeclaredFields();
+
+            for (int i = 0; i != fields.length; i++)
+            {
+                Field f = fields[i];
+
+                if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive() || f.getType().isArray())
+                {
+                    continue;
+                }
+
+                f.setAccessible(true);
+
+                Object v = f.get(o);
+
+                if (v != null && v.getClass().getName().startsWith("org.bouncycastle."))
+                {
+                    collectAESEngines(v, seen, engines);
+                }
+            }
+        }
+    }
+
+    /**
+     * CVE-2016-1000339: the provider's AES ciphers and MACs must not be backed by
+     * AESFastEngine, whose large key-dependent T-table lookups leak key material
+     * through cache timing.
+     */
+    private void engineTest()
+        throws Exception
+    {
+        String[][] services = {
+            { "Cipher", "AES" },
+            { "Cipher", NISTObjectIdentifiers.id_aes128_CBC.getId() },
+            { "Cipher", NISTObjectIdentifiers.id_aes128_OFB.getId() },
+            { "Cipher", NISTObjectIdentifiers.id_aes128_CFB.getId() },
+            { "Cipher", "GCM" },
+            { "Cipher", "AESRFC3211WRAP" },
+            { "Cipher", "AESRFC5649WRAP" },
+            { "Cipher", "PBEWITHSHAAND128BITAES-CBC-BC" },
+            { "Mac", "AESCMAC" },
+            { "Mac", "AES-GMAC" },
+            { "Mac", "POLY1305-AES" }
+        };
+
+        Provider prov = Security.getProvider("BC");
+
+        for (int i = 0; i != services.length; i++)
+        {
+            String name = services[i][0] + "." + services[i][1];
+            Provider.Service service = prov.getService(services[i][0], services[i][1]);
+
+            if (service == null)
+            {
+                fail("no BC service for " + name);
+            }
+
+            List engines = new ArrayList();
+
+            collectAESEngines(service.newInstance(null), new IdentityHashMap(), engines);
+
+            if (engines.isEmpty())
+            {
+                fail("no AES engine found in " + name);
+            }
+
+            for (int j = 0; j != engines.size(); j++)
+            {
+                if (engines.get(j) instanceof AESFastEngine)
+                {
+                    fail(name + " is backed by AESFastEngine");
+                }
+            }
+        }
+    }
+
     public void performTest()
         throws Exception
     {
@@ -411,6 +513,7 @@ public class AESTest
         ccmTest();
         gcmTest();
         ocbTest();
+        engineTest();
     }
 
     public static void main(
