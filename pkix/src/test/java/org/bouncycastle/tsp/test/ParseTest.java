@@ -385,7 +385,16 @@ public class ParseTest
 
         unacceptableResponseParse(unacceptablePolicy);
 
-        generalizedTimeParse(generalizedTime);
+        // generalizedTime contains non-minimally encoded (invalid) integers, so it must be rejected
+        try
+        {
+            generalizedTimeParse(generalizedTime);
+            fail("response with malformed integers not rejected");
+        }
+        catch (IOException e)
+        {
+            // expected
+        }
 
         v2SigningResponseParse(v2SigningCertResponse);
     }

@@ -4,7 +4,9 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 
 import org.bouncycastle.asn1.ASN1Encodable;
+import org.bouncycastle.asn1.ASN1Enumerated;
 import org.bouncycastle.asn1.ASN1InputStream;
+import org.bouncycastle.asn1.ASN1Integer;
 import org.bouncycastle.asn1.ASN1OutputStream;
 import org.bouncycastle.asn1.ASN1Primitive;
 import org.bouncycastle.asn1.DERIA5String;
@@ -16,6 +18,7 @@ import org.bouncycastle.asn1.misc.VerisignCzagExtension;
 import org.bouncycastle.util.encoders.Base64;
 import org.bouncycastle.util.test.SimpleTestResult;
 import org.bouncycastle.util.test.Test;
+import org.bouncycastle.util.test.TestFailedException;
 import org.bouncycastle.util.test.TestResult;
 
 public class MiscTest
@@ -40,7 +43,93 @@ public class MiscTest
         
         return true;
     }
-    
+
+    private void fail(
+        String message)
+    {
+        throw new TestFailedException(SimpleTestResult.failed(this, message));
+    }
+
+    private void isTrue(
+        String  message,
+        boolean value)
+    {
+        if (!value)
+        {
+            fail(message);
+        }
+    }
+
+    public void derIntegerTest()
+        throws Exception
+    {
+        try
+        {
+            new ASN1Integer(new byte[] { 0, 0, 0, 1});
+            fail("no exception for malformed integer");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isTrue("wrong exc", "malformed integer".equals(e.getMessage()));
+        }
+
+        try
+        {
+            new ASN1Integer(new byte[] {(byte)0xff, (byte)0x80, 0, 1});
+            fail("no exception for malformed integer");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isTrue("wrong exc", "malformed integer".equals(e.getMessage()));
+        }
+
+        try
+        {
+            new ASN1Enumerated(new byte[] { 0, 0, 0, 1});
+            fail("no exception for malformed enumerated");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isTrue("wrong exc", "malformed enumerated".equals(e.getMessage()));
+        }
+
+        try
+        {
+            new ASN1Enumerated(new byte[] {(byte)0xff, (byte)0x80, 0, 1});
+            fail("no exception for malformed enumerated");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isTrue("wrong exc", "malformed enumerated".equals(e.getMessage()));
+        }
+
+        // non-minimal INTEGER/ENUMERATED encodings must also be rejected by the parser
+        try
+        {
+            ASN1Primitive.fromByteArray(new byte[] { 0x02, 0x02, 0x00, 0x01 });
+            fail("no exception for parsing malformed integer");
+        }
+        catch (java.io.IOException e)
+        {
+            // expected
+        }
+
+        try
+        {
+            ASN1Primitive.fromByteArray(new byte[] { 0x0a, 0x02, (byte)0xff, (byte)0x80 });
+            fail("no exception for parsing malformed enumerated");
+        }
+        catch (java.io.IOException e)
+        {
+            // expected
+        }
+
+        // minimal encodings, including the ones needing a sign byte, are still accepted
+        isTrue("integer 0x80", new ASN1Integer(new byte[] { 0, (byte)0x80 }).getValue().intValue() == 128);
+        isTrue("integer -129", new ASN1Integer(new byte[] { (byte)0xff, 0x7f }).getValue().intValue() == -129);
+        isTrue("enumerated 0x80", new ASN1Enumerated(new byte[] { 0, (byte)0x80 }).getValue().intValue() == 128);
+    }
+
     public TestResult perform()
     {
         byte[]  testIv = { 1, 2, 3, 4, 5, 6, 7, 8 };
@@ -88,8 +177,14 @@ public class MiscTest
                     return new SimpleTestResult(false, getName() + ": Failed hashCode test for " + o);
                 }
             }
-            
+
+            derIntegerTest();
+
             return new SimpleTestResult(true, getName() + ": Okay");
+        }
+        catch (TestFailedException e)
+        {
+            return e.getResult();
         }
         catch (Exception e)
         {
